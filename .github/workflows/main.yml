@@ -113,11 +113,38 @@ jobs:
           npx cap sync android
           node scripts/patch-android.mjs
 
-      - name: Build APK (debug, ký bằng khoá cố định để cài đè được)
+      - name: Chuẩn bị Gradle (tự thử lại nếu mạng lỗi)
         working-directory: ${{ steps.project.outputs.dir }}/android
         shell: bash
         run: |
           chmod +x ./gradlew
+          PROPS="gradle/wrapper/gradle-wrapper.properties"
+          echo "--- $PROPS ---"
+          cat "$PROPS"
+          URL="$(grep '^distributionUrl=' "$PROPS" | cut -d= -f2- | sed 's#\\:#:#g')"
+          FILE="$(basename "$URL")"
+          ok=0
+          for i in 1 2 3 4 5 6; do
+            if [ "$i" -ge 4 ]; then
+              echo "Dùng máy chủ gương để tải $FILE (lần $i)"
+              sed -i "s|^distributionUrl=.*|distributionUrl=https://mirrors.cloud.tencent.com/gradle/$FILE|" "$PROPS"
+            fi
+            if ./gradlew --version; then
+              ok=1
+              break
+            fi
+            echo "Tải Gradle lần $i thất bại, thử lại sau $((i * 10)) giây..."
+            sleep $((i * 10))
+          done
+          if [ "$ok" != "1" ]; then
+            echo "::error::Không tải được Gradle sau nhiều lần thử (lỗi mạng từ máy chủ tải xuống)."
+            exit 1
+          fi
+
+      - name: Build APK (debug, ký bằng khoá cố định để cài đè được)
+        working-directory: ${{ steps.project.outputs.dir }}/android
+        shell: bash
+        run: |
           KS="${{ steps.project.outputs.dir }}/signing/bida3d.jks"
           if [ -f "$KS" ]; then
             SIGN_ARGS=(
@@ -129,7 +156,15 @@ jobs:
           else
             SIGN_ARGS=()
           fi
-          ./gradlew assembleDebug --no-daemon --stacktrace "${SIGN_ARGS[@]}"
+          # Thử tối đa 2 lần để vượt qua lỗi tải thư viện tạm thời từ máy chủ Maven/Google.
+          for attempt in 1 2; do
+            if ./gradlew assembleDebug --no-daemon --stacktrace "${SIGN_ARGS[@]}"; then
+              exit 0
+            fi
+            echo "Build lần $attempt thất bại."
+            if [ "$attempt" = "1" ]; then sleep 20; fi
+          done
+          exit 1
 
       - name: Build APK (release, tối ưu hơn)
         working-directory: ${{ steps.project.outputs.dir }}/android
